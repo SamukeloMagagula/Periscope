@@ -31,6 +31,7 @@ import subprocess
 from typing import Any, Dict, Optional, Tuple
 
 from ..config import Config
+from ..safety import redact
 from . import Tool, Confirmer
 
 
@@ -147,6 +148,13 @@ def _run(args: Dict[str, Any], cfg: Config, confirm: Confirmer) -> str:
         stderr = stderr[:MAX_OUTPUT_BYTES]
         truncated = True
 
+    # Scrub obvious secret-shaped content before the model sees it —
+    # an auto-run command may legitimately surface credentials in
+    # passing (e.g. systemctl status for a service with env creds).
+    stdout, stdout_kinds = redact(stdout)
+    stderr, stderr_kinds = redact(stderr)
+    kinds = sorted(set(stdout_kinds + stderr_kinds))
+
     parts = [f"exit_code: {proc.returncode}"]
     if stdout:
         parts.append(f"--- stdout ---\n{stdout.rstrip()}")
@@ -154,6 +162,8 @@ def _run(args: Dict[str, Any], cfg: Config, confirm: Confirmer) -> str:
         parts.append(f"--- stderr ---\n{stderr.rstrip()}")
     if truncated:
         parts.append("(output truncated at 16 KiB)")
+    if kinds:
+        parts.append(f"(Periscope redacted secret-shaped content: {', '.join(kinds)})")
     return "\n".join(parts) if parts else "(no output)"
 
 

@@ -77,9 +77,8 @@ class ToolsConfig:
         default_factory=lambda: [
             "ls", "pwd", "whoami", "id", "uname", "uptime",
             "stat",
-            "free", "df", "du",
+            "free", "df",
             "systemctl status", "systemctl is-active", "systemctl list-units",
-            "git status",
             "docker ps", "docker images",
         ]
     )

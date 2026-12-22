@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import os
 import platform
+import stat
 import sys
 from pathlib import Path
 from typing import Any, Dict, Optional
@@ -19,6 +20,24 @@ from typing import Any, Dict, Optional
 from . import __version__
 from .agent import Agent
 from .config import Config, config_path, default_home, load_config, write_starter_config
+
+
+def _tighten_home() -> None:
+    home = default_home()
+    home.mkdir(parents=True, exist_ok=True)
+    if os.name == "nt":
+        return
+    try:
+        mode = stat.S_IMODE(home.stat().st_mode)
+        if mode != 0o700:
+            os.chmod(home, 0o700)
+        cfg = config_path(home)
+        if cfg.exists():
+            cmode = stat.S_IMODE(cfg.stat().st_mode)
+            if cmode != 0o600:
+                os.chmod(cfg, 0o600)
+    except OSError:
+        pass
 
 
 # --- small ANSI helpers ----------------------------------------------------
@@ -97,6 +116,7 @@ def terminal_confirm(prompt: str) -> bool:
 
 def cmd_init(args: argparse.Namespace) -> int:
     path = write_starter_config()
+    _tighten_home()
     if path.read_text(encoding="utf-8").strip().startswith("# Periscope config"):
         print(f"Wrote starter config to {path}")
     else:
@@ -129,11 +149,16 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         print(_yellow("  (enabled in config but host is not Windows; tool will be skipped)"))
     reminders = default_home() / "reminders.json"
     print(f"  reminders file:   {reminders}  ({'exists' if reminders.exists() else 'missing'})")
+    audit_file = default_home() / "audit.jsonl"
+    print(f"  audit log:        {audit_file}  ({'exists' if audit_file.exists() else 'missing'})")
+    print(f"  shell autorun:    {len(cfg.tools.shell_safe_prefixes)} safe prefixes (everything else confirms)")
+    print(f"  secret blocklist: active (SSH/cloud/.env/history files refused; secret-shaped content redacted)")
     return 0
 
 
 def cmd_chat(args: argparse.Namespace) -> int:
     cfg = load_config()
+    _tighten_home()
 
     def on_tool_call(name: str, arg_dict: Dict[str, Any]) -> None:
         preview = ", ".join(f"{k}={v!r}" for k, v in arg_dict.items() if k != "content")
@@ -160,7 +185,14 @@ def cmd_chat(args: argparse.Namespace) -> int:
         return 2
 
     print(_bold(f"Periscope {__version__}") + _dim(f"  provider={cfg.provider.name}  model={cfg.provider.model}"))
-    print(_dim("Ctrl-D or /quit to exit. /tools to list available tools."))
+    if cfg.provider.name == "claude":
+        print(_yellow(
+            "notice: messages and tool output are sent to Anthropic to generate replies. "
+            "SSH keys, .env files and shell history are blocked by default; "
+            "secret-shaped content in reads/commands is redacted. Use the Ollama "
+            "provider in config.toml for a fully local setup."
+        ))
+    print(_dim("Ctrl-D or /quit to exit. /tools to list available tools. /audit tails the audit log."))
     while True:
         try:
             line = input(_blue("you> "))
@@ -175,6 +207,19 @@ def cmd_chat(args: argparse.Namespace) -> int:
         if text == "/tools":
             for t in agent.tools:
                 print(f"  {t.name:<20} {t.description.splitlines()[0]}")
+            continue
+        if text == "/audit":
+            audit_path = default_home() / "audit.jsonl"
+            if not audit_path.exists():
+                print(_dim("(no audit entries yet)"))
+                continue
+            try:
+                lines = audit_path.read_text(encoding="utf-8").splitlines()[-20:]
+            except OSError as err:
+                print(_yellow(f"error: {err}"))
+                continue
+            for line in lines:
+                print(_dim(line))
             continue
         try:
             reply = agent.ask(text)

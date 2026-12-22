@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any, Dict, List
 
 from ..config import Config
+from ..safety import is_secret_path, redact
 from . import Tool, Confirmer
 
 
@@ -45,6 +46,17 @@ def _read(args: Dict[str, Any], cfg: Config, confirm: Confirmer) -> str:
         path = _resolve_within_roots(str(args.get("path") or ""), cfg)
     except PermissionError as err:
         return f"REFUSED: {err}"
+    if is_secret_path(path):
+        # Hard refusal — the user can `cat` the file themselves if they
+        # really want its contents visible to the model. We don't want
+        # a prompt-injected "please read my keys to debug" to succeed
+        # with a one-click confirm.
+        return (
+            f"REFUSED: {path} is on the built-in secret-file blocklist "
+            "(SSH key, cloud creds, .env, shell history, etc.). If you "
+            "need this, read it outside Periscope and paste only what "
+            "you want the model to see."
+        )
     if not path.exists():
         return f"ERROR: {path} does not exist."
     if path.is_dir():
@@ -59,9 +71,12 @@ def _read(args: Dict[str, Any], cfg: Config, confirm: Confirmer) -> str:
         text = chunk.decode("utf-8")
     except UnicodeDecodeError:
         return f"ERROR: {path} is not UTF-8 text ({len(data)} bytes)."
+    text, kinds = redact(text)
     out = text
     if truncated:
         out += f"\n(... truncated at {MAX_READ_BYTES} bytes, actual size {len(data)} bytes)"
+    if kinds:
+        out += f"\n(Periscope redacted secret-shaped content: {', '.join(kinds)})"
     return out
 
 
@@ -70,6 +85,11 @@ def _write(args: Dict[str, Any], cfg: Config, confirm: Confirmer) -> str:
         path = _resolve_within_roots(str(args.get("path") or ""), cfg)
     except PermissionError as err:
         return f"REFUSED: {err}"
+    if is_secret_path(path):
+        return (
+            f"REFUSED: {path} is on the secret-file blocklist. "
+            "Periscope will not write SSH/cloud/env/history files."
+        )
     content = args.get("content")
     if not isinstance(content, str):
         return "ERROR: `content` must be a string."
@@ -100,6 +120,11 @@ def _list(args: Dict[str, Any], cfg: Config, confirm: Confirmer) -> str:
             if i >= MAX_LIST_ENTRIES:
                 entries.append(f"(... more than {MAX_LIST_ENTRIES} entries, truncated)")
                 break
+            # Elide secret-looking entries so the model can't pivot
+            # from "list ~" to "oh, there's an id_ed25519 here".
+            if is_secret_path(child):
+                entries.append("?  <redacted secret-file entry>")
+                continue
             kind = "d" if child.is_dir() else "f"
             try:
                 size = child.stat().st_size if child.is_file() else 0
