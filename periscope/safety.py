@@ -76,13 +76,20 @@ _SECRET_PATH_GLOBS: List[str] = [
     "*/.bash_history",
     "*/.zsh_history",
     "*/.fish_history",
+    "*/.local/share/fish/fish_history",
+    "*/.local/share/fish/*",
     "*/.psql_history",
     "*/.mysql_history",
     "*/.python_history",
     "*/.node_repl_history",
     "*/.lesshst",
-    # PowerShell history
+    # PowerShell history (Windows + POSIX)
     "*/AppData/Roaming/Microsoft/Windows/PowerShell/PSReadLine/*",
+    "*/.local/share/powershell/PSReadLine/*",
+    # Periscope's own state — static fallback alongside the dynamic
+    # PERISCOPE_HOME check below, so a mis-set env var cannot make
+    # the audit log readable through the file tools.
+    "*/.config/periscope/*",
     # Generic .env / secrets
     "*/.env",
     "*/.env.*",
@@ -106,13 +113,14 @@ def _periscope_home_paths() -> set:
     """
     from .config import default_home  # lazy to avoid import cycle
 
-    home = default_home()
-    try:
-        resolved = home.expanduser().resolve()
-    except OSError:
-        resolved = home.expanduser()
     out = set()
-    out.add(str(resolved).replace("\\", "/").casefold())
+    candidates = [default_home(), Path.home() / ".config" / "periscope"]
+    for home in candidates:
+        try:
+            resolved = home.expanduser().resolve()
+        except OSError:
+            resolved = home.expanduser()
+        out.add(str(resolved).replace("\\", "/").casefold())
     return out
 
 
@@ -184,10 +192,15 @@ _SECRET_CONTENT_PATTERNS: List[Tuple[str, re.Pattern]] = [
     (
         "api-key-assignment",
         re.compile(
-            r"(?i)(?<![A-Za-z0-9])[A-Za-z0-9_-]*"
+            # Lookbehind excludes identifier-adjacent characters so we
+            # don't start matching inside an unrelated longer word.
+            # Quantifiers are capped to keep the regex linear time —
+            # unbounded `*` on both sides of the keyword is a classic
+            # ReDoS shape.
+            r"(?i)(?<![A-Za-z0-9_\-])[A-Za-z0-9_\-]{0,64}"
             r"(?:api[_-]?key|secret|token|password|passwd)"
-            r"[A-Za-z0-9_-]*['\"]?\s*[:=]\s*['\"]?"
-            r"[A-Za-z0-9+/=._\-]{16,}['\"]?"
+            r"[A-Za-z0-9_\-]{0,64}['\"]?\s*[:=]\s*['\"]?"
+            r"[A-Za-z0-9+/=._\-]{16,256}['\"]?"
         ),
     ),
 ]
