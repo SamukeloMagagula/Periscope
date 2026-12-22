@@ -44,30 +44,18 @@ from typing import Any, Dict, List, Tuple
 # would hand a casual attacker ongoing access to anything (an account,
 # a server, a signing key, a session cookie), block it by default.
 _SECRET_PATH_GLOBS: List[str] = [
-    # SSH
-    "*/.ssh/id_*",
-    "*/.ssh/*_rsa",
-    "*/.ssh/*_ed25519",
-    "*/.ssh/*_ecdsa",
-    "*/.ssh/*_dsa",
-    "*/.ssh/known_hosts",
-    "*/.ssh/authorized_keys",
-    # GPG
-    "*/.gnupg/*.gpg",
-    "*/.gnupg/private-keys-v1.d/*",
-    "*/.gnupg/pubring.kbx",
-    "*/.gnupg/*.conf",
-    # Cloud / container creds
-    "*/.aws/credentials",
-    "*/.aws/config",
+    # Whole credential/history dirs — anything underneath is sensitive.
+    "*/.ssh/*",
+    "*/.aws/*",
+    "*/.azure/*",
+    "*/.gnupg/*",
+    "*/.docker/*",
+    "*/.kube/*",
     "*/.gcloud/*",
     "*/.config/gcloud/*",
-    "*/.kube/config",
-    "*/.docker/config.json",
-    "*/.docker/certs/*",
-    # Dev-tool auth
-    "*/.config/gh/hosts.yml",
-    "*/.config/git/credentials",
+    "*/.config/gh/*",
+    "*/.config/git/credentials*",
+    # Dev-tool auth files
     "*/.git-credentials",
     "*/.netrc",
     "*/.pgpass",
@@ -75,17 +63,26 @@ _SECRET_PATH_GLOBS: List[str] = [
     "*/.npmrc",
     "*/.pypirc",
     "*/.yarnrc",
-    # Browser profiles (session cookies, saved passwords live here)
+    # Browser profiles (POSIX + macOS + Windows AppData)
     "*/.mozilla/firefox/*",
     "*/.config/google-chrome/*",
     "*/.config/chromium/*",
     "*/Library/Application Support/Google/Chrome/*",
-    # Shell history (often carries one-off secrets the user pasted)
+    "*/Library/Application Support/Firefox/*",
+    "*/AppData/Local/Google/Chrome/*",
+    "*/AppData/Roaming/Mozilla/Firefox/*",
+    "*/AppData/Local/Microsoft/Edge/*",
+    # Shell + REPL history (often carries one-off secrets the user pasted)
     "*/.bash_history",
     "*/.zsh_history",
+    "*/.fish_history",
     "*/.psql_history",
     "*/.mysql_history",
+    "*/.python_history",
+    "*/.node_repl_history",
     "*/.lesshst",
+    # PowerShell history
+    "*/AppData/Roaming/Microsoft/Windows/PowerShell/PSReadLine/*",
     # Generic .env / secrets
     "*/.env",
     "*/.env.*",
@@ -95,21 +92,53 @@ _SECRET_PATH_GLOBS: List[str] = [
     "*.p12",
     "*.pfx",
     "*.jks",
-    # Periscope's own secrets / audit
-    "*/.config/periscope/audit.jsonl",
+    "*.keystore",
+    "*.asc",
 ]
 
 
+def _periscope_home_paths() -> set:
+    """The resolved path of the Periscope home dir, for blocklist checks.
+
+    Wrapped so `is_secret_path` honours `PERISCOPE_HOME` and the
+    default location at the same time — a user who sets the env var
+    still gets their `audit.jsonl` and `config.toml` protected.
+    """
+    from .config import default_home  # lazy to avoid import cycle
+
+    home = default_home()
+    try:
+        resolved = home.expanduser().resolve()
+    except OSError:
+        resolved = home.expanduser()
+    out = set()
+    out.add(str(resolved).replace("\\", "/").casefold())
+    return out
+
+
 def is_secret_path(path: Path) -> bool:
-    """True if `path` matches a built-in secret-file pattern."""
-    resolved = str(path.expanduser())
+    """True if `path` matches a built-in secret-file pattern.
+
+    Comparison is case-insensitive so `/.SSH/ID_rsa` on a
+    case-insensitive FS (macOS default, Windows) is caught the same
+    as `/.ssh/id_rsa` on Linux.
+    """
+    try:
+        resolved = str(path.expanduser().resolve())
+    except OSError:
+        resolved = str(path.expanduser())
     # Normalise separator so Windows users aren't a special case.
-    probe = resolved.replace("\\", "/")
-    name = Path(resolved).name
+    probe = resolved.replace("\\", "/").casefold()
+    name = probe.rsplit("/", 1)[-1]
+    # Dynamic: any path under the Periscope home is sensitive (config,
+    # audit log, reminders). Checked before the static globs so
+    # PERISCOPE_HOME takes effect too.
+    for home_prefix in _periscope_home_paths():
+        if probe == home_prefix or probe.startswith(home_prefix + "/"):
+            return True
     for pattern in _SECRET_PATH_GLOBS:
-        # fnmatch handles the globs; the trailing-name check catches
-        # patterns like "*.pem" where we only care about the extension.
-        if fnmatch.fnmatch(probe, pattern) or fnmatch.fnmatch(name, pattern):
+        p = pattern.casefold()
+        if fnmatch.fnmatchcase(probe, p) or fnmatch.fnmatchcase(name, p):
             return True
     return False
 
@@ -125,14 +154,17 @@ def is_secret_path(path: Path) -> bool:
 # command they want, through the confirmer, if a legitimate match was
 # scrubbed.
 _SECRET_CONTENT_PATTERNS: List[Tuple[str, re.Pattern]] = [
+    # PEM blocks — match terminated OR unterminated (truncated reads
+    # could otherwise bypass detection by dropping the END marker).
     (
         "pem-private-key",
         re.compile(
             r"-----BEGIN (?:RSA |DSA |EC |OPENSSH |ENCRYPTED |PGP )?PRIVATE KEY-----"
             r"[\s\S]+?"
-            r"-----END (?:RSA |DSA |EC |OPENSSH |ENCRYPTED |PGP )?PRIVATE KEY-----"
+            r"(?:-----END (?:RSA |DSA |EC |OPENSSH |ENCRYPTED |PGP )?PRIVATE KEY-----|\Z)"
         ),
     ),
+    # Provider-specific keys — easy to spot, high confidence.
     ("aws-access-key", re.compile(r"\bAKIA[0-9A-Z]{16}\b")),
     ("aws-secret-key", re.compile(r"(?i)aws_secret_access_key\s*=\s*[A-Za-z0-9/+=]{40}")),
     ("github-token", re.compile(r"\bgh[pousr]_[A-Za-z0-9]{36,}\b")),
@@ -140,14 +172,22 @@ _SECRET_CONTENT_PATTERNS: List[Tuple[str, re.Pattern]] = [
     ("google-api-key", re.compile(r"\bAIza[0-9A-Za-z_\-]{35}\b")),
     ("stripe-key", re.compile(r"\bsk_live_[0-9A-Za-z]{20,}\b")),
     ("bearer-token", re.compile(r"(?i)\bbearer\s+[A-Za-z0-9._\-]{20,}\b")),
-    # Generic "KEY = ...long base64/hex..." assignments. Narrow enough
-    # not to trip on ordinary config but wide enough for Anthropic,
-    # OpenAI, HF, etc.
+    # OpenAI / Anthropic / HuggingFace style prefixes.
+    ("anthropic-key", re.compile(r"\bsk-ant-[A-Za-z0-9_\-]{20,}")),
+    ("openai-key", re.compile(r"\bsk-[A-Za-z0-9_\-]{20,}")),
+    ("huggingface-token", re.compile(r"\bhf_[A-Za-z0-9]{20,}\b")),
+    # Generic "KEY = ...long base64/hex..." assignments. The leading
+    # `\b` of a previous iteration dropped `ANTHROPIC_API_KEY=`
+    # because the word boundary between `_` and `A` doesn't fire —
+    # swap to a non-word-char lookbehind and allow identifier
+    # prefixes/suffixes around the keyword stem.
     (
         "api-key-assignment",
         re.compile(
-            r"(?i)\b(?:api[_-]?key|secret|token|password|passwd)\s*[:=]\s*['\"]?"
-            r"[A-Za-z0-9+/=_\-]{24,}['\"]?"
+            r"(?i)(?<![A-Za-z0-9])[A-Za-z0-9_-]*"
+            r"(?:api[_-]?key|secret|token|password|passwd)"
+            r"[A-Za-z0-9_-]*['\"]?\s*[:=]\s*['\"]?"
+            r"[A-Za-z0-9+/=._\-]{16,}['\"]?"
         ),
     ),
 ]
@@ -162,6 +202,22 @@ def redact(text: str) -> Tuple[str, List[str]]:
             out = pat.sub(f"<REDACTED:{kind}>", out)
             kinds.append(kind)
     return out, kinds
+
+
+def redact_any(value: Any) -> Any:
+    """Recursively redact every string inside `value` (list/dict/str).
+
+    Non-string leaves are returned unchanged. Used by `audit` so the
+    log never records a secret even if a tool-call argument or result
+    preview happens to contain one.
+    """
+    if isinstance(value, str):
+        return redact(value)[0]
+    if isinstance(value, list):
+        return [redact_any(v) for v in value]
+    if isinstance(value, dict):
+        return {k: redact_any(v) for k, v in value.items()}
+    return value
 
 
 # --- audit log --------------------------------------------------------------
@@ -210,15 +266,18 @@ def audit(
     if tool:
         row["tool"] = tool
     if args is not None:
-        row["args"] = _summarise_args(args)
+        row["args"] = redact_any(_summarise_args(args))
     if result_preview:
-        row["result_preview"] = result_preview[:512]
+        # Redact BEFORE truncating — otherwise a half-captured secret
+        # at byte 510 slips through as "sk-ant-xxxxx..." with the end
+        # chopped off.
+        row["result_preview"] = redact(result_preview)[0][:512]
     if result_bytes:
         row["result_bytes"] = result_bytes
     if redactions:
         row["redactions"] = redactions
     if extra:
-        row["extra"] = extra
+        row["extra"] = redact_any(extra)
     try:
         with path.open("a", encoding="utf-8") as fh:
             fh.write(json.dumps(row, default=str) + "\n")

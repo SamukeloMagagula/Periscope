@@ -140,6 +140,11 @@ def _run(args: Dict[str, Any], cfg: Config, confirm: Confirmer) -> str:
 
     stdout = proc.stdout or ""
     stderr = proc.stderr or ""
+    # Scrub obvious secret-shaped content before truncating — a
+    # credential straddling the 16-KiB boundary would otherwise lose
+    # its end marker and slip through.
+    stdout, stdout_kinds = redact(stdout)
+    stderr, stderr_kinds = redact(stderr)
     truncated = False
     if len(stdout) > MAX_OUTPUT_BYTES:
         stdout = stdout[:MAX_OUTPUT_BYTES]
@@ -147,12 +152,6 @@ def _run(args: Dict[str, Any], cfg: Config, confirm: Confirmer) -> str:
     if len(stderr) > MAX_OUTPUT_BYTES:
         stderr = stderr[:MAX_OUTPUT_BYTES]
         truncated = True
-
-    # Scrub obvious secret-shaped content before the model sees it —
-    # an auto-run command may legitimately surface credentials in
-    # passing (e.g. systemctl status for a service with env creds).
-    stdout, stdout_kinds = redact(stdout)
-    stderr, stderr_kinds = redact(stderr)
     kinds = sorted(set(stdout_kinds + stderr_kinds))
 
     parts = [f"exit_code: {proc.returncode}"]

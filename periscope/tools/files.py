@@ -65,16 +65,17 @@ def _read(args: Dict[str, Any], cfg: Config, confirm: Confirmer) -> str:
         data = path.read_bytes()
     except OSError as err:
         return f"ERROR: {err}"
-    truncated = len(data) > MAX_READ_BYTES
-    chunk = data[:MAX_READ_BYTES]
     try:
-        text = chunk.decode("utf-8")
+        text = data.decode("utf-8")
     except UnicodeDecodeError:
         return f"ERROR: {path} is not UTF-8 text ({len(data)} bytes)."
+    # Redact BEFORE truncating — a key straddling the 128-KiB boundary
+    # would otherwise lose its END marker and slip past the scrubber.
     text, kinds = redact(text)
-    out = text
+    truncated = len(text) > MAX_READ_BYTES
+    out = text[:MAX_READ_BYTES]
     if truncated:
-        out += f"\n(... truncated at {MAX_READ_BYTES} bytes, actual size {len(data)} bytes)"
+        out += f"\n(... truncated at {MAX_READ_BYTES} bytes, actual size {len(text)} bytes)"
     if kinds:
         out += f"\n(Periscope redacted secret-shaped content: {', '.join(kinds)})"
     return out
