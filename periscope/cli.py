@@ -292,8 +292,19 @@ def cmd_ask(args: argparse.Namespace) -> int:
 
     auto_yes = bool(args.yes)
 
-    def confirm(_prompt: str) -> bool:
-        return auto_yes
+    def confirm(prompt: str) -> bool:
+        # `-y` auto-approves lower-risk tool confirms (file writes
+        # inside the sandboxed roots, note overwrites, reminders).
+        # Shell commands never auto-approve: the autorun gate decides
+        # what runs without a prompt, and anything that reaches the
+        # shell confirmer is by definition outside that allowlist.
+        # A one-shot script that needs to run such a command should
+        # add its prefix to `tools.shell_safe_prefixes` instead.
+        if not auto_yes:
+            return False
+        if prompt.startswith("Run shell command?"):
+            return False
+        return True
 
     stream = _StreamPrinter("")
     on_tool_call, on_tool_result = _tool_call_printer()
@@ -321,7 +332,9 @@ def cmd_ask(args: argparse.Namespace) -> int:
     if args.stream:
         stream.flush_newline()
     else:
-        print(reply)
+        # Same escape-sequence scrubbing as the streaming path, so a
+        # reply that smuggles CSI/OSC/bidi can't repaint the terminal.
+        print(_visible(reply))
     return 0
 
 
