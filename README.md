@@ -13,64 +13,81 @@ the best reasoning, or point it at a local Ollama install when you
 want zero network and zero per-call cost. One `provider.name` in the
 config file is the whole switch.
 
-## Install
+## Quick start
 
-Periscope needs Python 3.10+.
+Periscope needs Python 3.10+. The install scripts create a venv next
+to the repo, install in editable mode, and run `periscope init`.
+
+### Linux / macOS
 
 ```sh
+git clone git@github.com:SamukeloMagagula/Periscope.git
+cd Periscope
+bash scripts/install.sh
+
+. .venv/bin/activate
+export ANTHROPIC_API_KEY=sk-ant-...   # or edit config.toml for Ollama
+periscope chat
+```
+
+### Windows (PowerShell)
+
+```powershell
+git clone git@github.com:SamukeloMagagula/Periscope.git
+cd Periscope
+# One-off, per user, if PowerShell refuses local scripts:
+Set-ExecutionPolicy -Scope CurrentUser RemoteSigned
+.\scripts\install.ps1
+
+. .\.venv\Scripts\Activate.ps1
+$env:ANTHROPIC_API_KEY = 'sk-ant-...'   # or edit config.toml for Ollama
+periscope chat
+```
+
+### Manual (either OS)
+
+If the install scripts don't fit:
+
+```sh
+python -m venv .venv
+. .venv/bin/activate               # . .\.venv\Scripts\Activate.ps1 on Windows
 pip install -e .
+periscope init
+periscope chat
 ```
 
-Or, if you prefer not to install:
-
-```sh
-python -m periscope <subcommand>
-```
-
-The Windows desktop tools (optional) need `pywin32` and `Pillow`:
+The Windows desktop tools (mouse/keyboard/screen capture — off by
+default) need extra deps:
 
 ```sh
 pip install -e ".[windows-desktop]"
 ```
 
-## First run
+Then set `enable_windows_desktop = true` in `config.toml`.
 
-```sh
-periscope init
-```
-
-That writes `~/.config/periscope/config.toml` and creates an empty
-notes directory and reminders file.
-
-Set your Claude API key in the environment (secrets don't live in the
-config file):
-
-```sh
-export ANTHROPIC_API_KEY=sk-ant-...
-```
-
-Then:
-
-```sh
-periscope chat
-```
-
-To swap to Ollama instead:
+### Swapping to a local model
 
 ```toml
-# ~/.config/periscope/config.toml
+# in config.toml
 [provider]
 name = "ollama"
 model = "llama3.1"
 # ollama_url = "http://127.0.0.1:11434"
 ```
 
-Reminders need the background runner — start it under `systemd --user`,
-a `tmux` window, or a `nohup`:
+### Reminders daemon
 
-```sh
-periscope schedule-runner
-```
+Reminders need the background runner. Pick one depending on your
+platform:
+
+- **Linux** — `systemd --user` unit, recipe at the bottom of this README.
+- **macOS** — `launchd` plist or just `periscope schedule-runner &` in
+  a terminal session you keep open.
+- **Windows** — the simplest path is Task Scheduler with "At log on"
+  trigger and the action `cmd /c "cd /d PATH\TO\Periscope && .\.venv\Scripts\periscope.exe schedule-runner"`.
+  Or just run `periscope schedule-runner` in a dedicated PowerShell
+  window you leave open.
+- **Anywhere** — just keep a terminal open with `periscope schedule-runner`.
 
 ## What it can do
 
