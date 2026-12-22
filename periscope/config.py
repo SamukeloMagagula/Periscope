@@ -55,23 +55,31 @@ class ToolsConfig:
     # Shell: commands matching any of these prefixes auto-run without
     # a confirm prompt. Everything else prompts the user.
     #
+    # The default list is deliberately narrow: each command has a small
+    # flag surface and no option that reads arbitrary files or runs
+    # externals. Widen in your own config.toml if you want more.
+    #
     # Deliberately NOT on this list (go through read_file / confirmer):
-    #   - cat/head/tail/less  — bypass the file_roots sandbox on reads.
-    #   - env/printenv        — would leak ANTHROPIC_API_KEY. Env is
-    #                           scrubbed before shell exec, but confirm
-    #                           anyway so the user sees the ask.
-    #   - find                — -exec/-delete turn find into a runner.
-    #   - git branch/diff     — accept flags that execute externals
-    #                           (--ext-diff, --output, hook-like config).
+    #   - cat/head/tail/less — bypass the file_roots sandbox on reads.
+    #   - env/printenv       — would leak secrets (env is also scrubbed
+    #                          before shell exec).
+    #   - find               — -exec/-delete turn find into a runner.
+    #   - grep / wc / file   — -r / --files0-from read outside the
+    #                          sandbox and can echo contents in errors.
+    #   - ps                 — -o cmd / -f exposes other users' args.
+    #   - git log / branch / diff — --ext-diff, --output, --textconv
+    #                          run or write externals.
+    #   - which / type       — reveal PATH and shell builtins;
+    #                          low-risk but low-value for an agent.
+    #   - journalctl         — --vacuum-*, --rotate, --flush,
+    #                          --cursor-file mutate journal state.
     shell_safe_prefixes: List[str] = field(
         default_factory=lambda: [
             "ls", "pwd", "whoami", "id", "uname", "uptime",
-            "wc", "stat", "file",
-            "grep", "which", "type",
-            "ps", "free", "df", "du",
+            "stat",
+            "free", "df", "du",
             "systemctl status", "systemctl is-active", "systemctl list-units",
-            "journalctl",
-            "git status", "git log",
+            "git status",
             "docker ps", "docker images",
         ]
     )
