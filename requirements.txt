@@ -1,0 +1,6 @@
+anthropic>=0.40
+tomli>=2.0; python_version < "3.11"
+
+# Optional, only needed if you set tools.enable_windows_desktop = true in config.toml:
+# pywin32>=306; sys_platform == "win32"
+# Pillow>=10.0

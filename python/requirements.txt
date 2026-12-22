@@ -1,3 +1,0 @@
-pywin32>=312
-pystray>=0.19
-Pillow>=11

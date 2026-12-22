@@ -1,0 +1,196 @@
+"""CLI entrypoints: `periscope chat`, `periscope init`, `periscope doctor`,
+`periscope schedule-runner`.
+
+Chat is a line-based REPL. The prompt is read with `input()` so it
+works over SSH, inside tmux/screen, and in dumb terminals. Colour
+output uses plain ANSI escapes — no Rich/Click dependency — so the
+CLI drops into a container without pulling the world.
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import platform
+import sys
+from pathlib import Path
+from typing import Any, Dict, Optional
+
+from . import __version__
+from .agent import Agent
+from .config import Config, config_path, default_home, load_config, write_starter_config
+
+
+# --- small ANSI helpers ----------------------------------------------------
+
+
+def _supports_color() -> bool:
+    if not sys.stdout.isatty():
+        return False
+    return os.environ.get("TERM") != "dumb"
+
+
+def _ansi(code: str, text: str) -> str:
+    if not _supports_color():
+        return text
+    return f"\033[{code}m{text}\033[0m"
+
+
+def _dim(text: str) -> str:
+    return _ansi("2", text)
+
+
+def _bold(text: str) -> str:
+    return _ansi("1", text)
+
+
+def _blue(text: str) -> str:
+    return _ansi("34", text)
+
+
+def _green(text: str) -> str:
+    return _ansi("32", text)
+
+
+def _yellow(text: str) -> str:
+    return _ansi("33", text)
+
+
+# --- terminal confirmer ----------------------------------------------------
+
+
+def terminal_confirm(prompt: str) -> bool:
+    print(_yellow("confirm> ") + prompt)
+    try:
+        resp = input(_yellow("confirm> ") + "[y/N] ").strip().lower()
+    except (EOFError, KeyboardInterrupt):
+        print()
+        return False
+    return resp in ("y", "yes")
+
+
+# --- subcommands -----------------------------------------------------------
+
+
+def cmd_init(args: argparse.Namespace) -> int:
+    path = write_starter_config()
+    if path.read_text(encoding="utf-8").strip().startswith("# Periscope config"):
+        print(f"Wrote starter config to {path}")
+    else:
+        print(f"Config already exists at {path}")
+    (default_home() / "reminders.json").touch(exist_ok=True)
+    notes = Path(load_config().tools.notes_dir).expanduser()
+    notes.mkdir(parents=True, exist_ok=True)
+    print(f"Notes dir: {notes}")
+    print()
+    print("Next steps:")
+    print("  export ANTHROPIC_API_KEY=...   (for the Claude provider)")
+    print("  periscope chat")
+    return 0
+
+
+def cmd_doctor(args: argparse.Namespace) -> int:
+    cfg = load_config()
+    print(_bold("Periscope doctor"))
+    print(f"  version:        {__version__}")
+    print(f"  platform:       {platform.system()} ({platform.release()})")
+    print(f"  config path:    {config_path()}")
+    print(f"  provider:       {cfg.provider.name} ({cfg.provider.model})")
+    if cfg.provider.name == "claude":
+        key = os.environ.get("ANTHROPIC_API_KEY", "")
+        print(f"  ANTHROPIC_API_KEY: {'set' if key else _yellow('NOT SET')}")
+    print(f"  file_roots:     {cfg.tools.file_roots}")
+    print(f"  notes_dir:      {cfg.tools.notes_dir}")
+    print(f"  windows_desktop:  {cfg.tools.enable_windows_desktop}")
+    if cfg.tools.enable_windows_desktop and platform.system() != "Windows":
+        print(_yellow("  (enabled in config but host is not Windows; tool will be skipped)"))
+    reminders = default_home() / "reminders.json"
+    print(f"  reminders file:   {reminders}  ({'exists' if reminders.exists() else 'missing'})")
+    return 0
+
+
+def cmd_chat(args: argparse.Namespace) -> int:
+    cfg = load_config()
+
+    def on_tool_call(name: str, arg_dict: Dict[str, Any]) -> None:
+        preview = ", ".join(f"{k}={v!r}" for k, v in arg_dict.items() if k != "content")
+        if len(preview) > 120:
+            preview = preview[:117] + "..."
+        print(_dim(f"  ⟶ {name}({preview})"))
+
+    def on_tool_result(name: str, result: str) -> None:
+        shown = result
+        if len(shown) > 400:
+            shown = shown[:400] + f"... (+{len(result) - 400} chars)"
+        for line in shown.splitlines():
+            print(_dim(f"    {line}"))
+
+    try:
+        agent = Agent(
+            cfg=cfg,
+            confirmer=terminal_confirm,
+            on_tool_call=on_tool_call,
+            on_tool_result=on_tool_result,
+        )
+    except RuntimeError as err:
+        print(_yellow(f"error: {err}"))
+        return 2
+
+    print(_bold(f"Periscope {__version__}") + _dim(f"  provider={cfg.provider.name}  model={cfg.provider.model}"))
+    print(_dim("Ctrl-D or /quit to exit. /tools to list available tools."))
+    while True:
+        try:
+            line = input(_blue("you> "))
+        except (EOFError, KeyboardInterrupt):
+            print()
+            break
+        text = line.strip()
+        if not text:
+            continue
+        if text in ("/quit", "/exit"):
+            break
+        if text == "/tools":
+            for t in agent.tools:
+                print(f"  {t.name:<20} {t.description.splitlines()[0]}")
+            continue
+        try:
+            reply = agent.ask(text)
+        except KeyboardInterrupt:
+            print(_yellow("\n(interrupted)"))
+            continue
+        except Exception as err:  # noqa: BLE001
+            print(_yellow(f"error: {err}"))
+            continue
+        print(_green("periscope> ") + reply)
+    return 0
+
+
+def cmd_schedule_runner(args: argparse.Namespace) -> int:
+    from .scheduler_runner import run
+
+    return run()
+
+
+# --- entry -----------------------------------------------------------------
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="periscope", description="Personal AI assistant.")
+    sub = p.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("init", help="write a starter config").set_defaults(func=cmd_init)
+    sub.add_parser("doctor", help="show config and environment").set_defaults(func=cmd_doctor)
+    sub.add_parser("chat", help="interactive chat").set_defaults(func=cmd_chat)
+    sub.add_parser("schedule-runner", help="fire reminders at their time (run as a daemon)").set_defaults(
+        func=cmd_schedule_runner
+    )
+    return p
+
+
+def main(argv: Optional[list] = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    return args.func(args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
