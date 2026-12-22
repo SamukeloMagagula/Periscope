@@ -2,24 +2,33 @@
 
 Safety model:
 
-- A command whose text starts with any of `tools.shell_safe_prefixes`
-  from the config auto-runs. The default list covers read-only
-  inspection (ls, cat, ps, df, systemctl status, journalctl, git
-  status/log/diff, docker ps/logs, ...).
-- A command containing any `tools.shell_blocklist` substring is
-  refused outright — not even a confirm prompt can approve it.
-- Anything else goes through the confirmer. If the confirmer says no,
-  the tool returns a short refusal to the model.
+- A command is eligible for auto-run only when it (a) starts with a
+  prefix on `tools.shell_safe_prefixes`, (b) parses cleanly via
+  `shlex.split` into a single argv, (c) contains no shell metacharacters
+  (`;&|<>$()` and backticks, newlines, carriage returns), and (d) is
+  free of C0/C1 control bytes.
+  Auto-run commands execute with `shell=False` on the argv — the shell
+  never interprets the string, so `ls; rm -rf ~` reaches the confirmer
+  instead of running.
+- A command containing any `tools.shell_blocklist` substring is refused
+  outright — not even a confirm prompt can approve it.
+- Anything else goes through the confirmer. The confirmer executes
+  with `shell=True` (the user explicitly approved the exact text).
+
+Secrets (`ANTHROPIC_API_KEY`) are scrubbed from the child environment
+so a model-triggered `env` or `printenv` cannot exfiltrate them.
 
 Output is capped at 16 KiB so a verbose command cannot blow the
-context window. Exit code and truncation flag come back as plain text.
+context window.
 """
 
 from __future__ import annotations
 
+import os
+import re
 import shlex
 import subprocess
-from typing import Any, Dict
+from typing import Any, Dict, Optional, Tuple
 
 from ..config import Config
 from . import Tool, Confirmer
@@ -27,14 +36,44 @@ from . import Tool, Confirmer
 
 MAX_OUTPUT_BYTES = 16 * 1024
 DEFAULT_TIMEOUT = 60
+# Metacharacters that let the shell do things the autorun gate can't
+# see: compound commands, redirection, substitution.
+_SHELL_META = set(";&|<>$()`\n\r")
+# Control bytes (C0 except tab, plus DEL and C1). A model can slip these
+# in to hide what it's actually asking the user to confirm.
+_CONTROL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]")
 
 
-def _starts_with_safe_prefix(command: str, prefixes) -> bool:
-    stripped = command.strip()
+def _has_shell_meta(command: str) -> bool:
+    return any(ch in _SHELL_META for ch in command)
+
+
+def _has_control_bytes(command: str) -> bool:
+    return _CONTROL_RE.search(command) is not None
+
+
+def _autorun_argv(command: str, prefixes) -> Optional[list]:
+    """If `command` is eligible for auto-run, return its argv; else None.
+
+    Returns None whenever the gate must fail open to the confirmer:
+    shell metachars present, unparseable by shlex, or no prefix match
+    once tokenised (argv[0] alone must match a prefix's leading token).
+    """
+    if _has_shell_meta(command) or _has_control_bytes(command):
+        return None
+    try:
+        argv = shlex.split(command, posix=True)
+    except ValueError:
+        return None
+    if not argv:
+        return None
     for prefix in prefixes:
-        if stripped == prefix or stripped.startswith(prefix + " "):
-            return True
-    return False
+        prefix_tokens = prefix.split()
+        if not prefix_tokens:
+            continue
+        if argv[: len(prefix_tokens)] == prefix_tokens:
+            return argv
+    return None
 
 
 def _hits_blocklist(command: str, blocklist) -> bool:
@@ -44,32 +83,55 @@ def _hits_blocklist(command: str, blocklist) -> bool:
     return False
 
 
+def _scrub_env() -> Dict[str, str]:
+    """A copy of os.environ without secrets we must never let a child see."""
+    env = dict(os.environ)
+    for key in list(env.keys()):
+        if key in ("ANTHROPIC_API_KEY",) or key.endswith("_API_KEY") or key.endswith("_TOKEN"):
+            env.pop(key, None)
+    return env
+
+
 def _run(args: Dict[str, Any], cfg: Config, confirm: Confirmer) -> str:
     command = str(args.get("command") or "").strip()
     if not command:
         return "ERROR: empty command."
+    if _has_control_bytes(command):
+        return "REFUSED: command contains control characters."
     timeout = int(args.get("timeout") or DEFAULT_TIMEOUT)
     if timeout <= 0 or timeout > 600:
         timeout = DEFAULT_TIMEOUT
 
     if _hits_blocklist(command, cfg.tools.shell_blocklist):
         return (
-            f"REFUSED (blocklist): the command contains a pattern on the "
-            f"shell blocklist. Edit config.toml if you really need this."
+            "REFUSED (blocklist): the command contains a pattern on the "
+            "shell blocklist. Edit config.toml if you really need this."
         )
 
-    if not _starts_with_safe_prefix(command, cfg.tools.shell_safe_prefixes):
-        if not confirm(f"Run shell command?\n  $ {command}"):
-            return "REFUSED by user."
+    env = _scrub_env()
+    autorun_argv = _autorun_argv(command, cfg.tools.shell_safe_prefixes)
 
     try:
-        proc = subprocess.run(
-            command,
-            shell=True,
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-        )
+        if autorun_argv is not None:
+            proc = subprocess.run(
+                autorun_argv,
+                shell=False,
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+                env=env,
+            )
+        else:
+            if not confirm(f"Run shell command?\n  $ {command}"):
+                return "REFUSED by user."
+            proc = subprocess.run(
+                command,
+                shell=True,
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+                env=env,
+            )
     except subprocess.TimeoutExpired:
         return f"ERROR: command timed out after {timeout}s."
     except OSError as err:
@@ -125,4 +187,4 @@ TOOL = Tool(
 
 # Shim so a future test or doctor command can poke the safe-prefix logic.
 def is_safe(command: str, cfg: Config) -> bool:
-    return _starts_with_safe_prefix(command, cfg.tools.shell_safe_prefixes)
+    return _autorun_argv(command, cfg.tools.shell_safe_prefixes) is not None

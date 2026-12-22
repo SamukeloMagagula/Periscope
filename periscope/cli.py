@@ -59,8 +59,31 @@ def _yellow(text: str) -> str:
 # --- terminal confirmer ----------------------------------------------------
 
 
+def _visible(text: str) -> str:
+    """Render model-supplied text safely for the confirm prompt.
+
+    Escapes every byte that could move the cursor, re-colour the
+    terminal, inject keystrokes, or hide half the command: C0 controls
+    other than tab/newline, DEL, C1, and Unicode bidi overrides.
+    The user must see exactly what is about to run.
+    """
+    out = []
+    for ch in text:
+        cp = ord(ch)
+        if ch in ("\n", "\t"):
+            out.append(ch)
+        elif cp < 0x20 or cp == 0x7F or 0x80 <= cp <= 0x9F:
+            out.append(f"\\x{cp:02x}")
+        elif cp in (0x202A, 0x202B, 0x202C, 0x202D, 0x202E, 0x2066, 0x2067, 0x2068, 0x2069):
+            out.append(f"\\u{cp:04x}")
+        else:
+            out.append(ch)
+    return "".join(out)
+
+
 def terminal_confirm(prompt: str) -> bool:
-    print(_yellow("confirm> ") + prompt)
+    safe = _visible(prompt)
+    print(_yellow("confirm> ") + safe)
     try:
         resp = input(_yellow("confirm> ") + "[y/N] ").strip().lower()
     except (EOFError, KeyboardInterrupt):
@@ -116,13 +139,13 @@ def cmd_chat(args: argparse.Namespace) -> int:
         preview = ", ".join(f"{k}={v!r}" for k, v in arg_dict.items() if k != "content")
         if len(preview) > 120:
             preview = preview[:117] + "..."
-        print(_dim(f"  ⟶ {name}({preview})"))
+        print(_dim(f"  ⟶ {_visible(name)}({_visible(preview)})"))
 
     def on_tool_result(name: str, result: str) -> None:
         shown = result
         if len(shown) > 400:
             shown = shown[:400] + f"... (+{len(result) - 400} chars)"
-        for line in shown.splitlines():
+        for line in _visible(shown).splitlines():
             print(_dim(f"    {line}"))
 
     try:

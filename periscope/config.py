@@ -54,16 +54,25 @@ class ToolsConfig:
     notes_dir: str = str(Path.home() / "periscope-notes")
     # Shell: commands matching any of these prefixes auto-run without
     # a confirm prompt. Everything else prompts the user.
+    #
+    # Deliberately NOT on this list (go through read_file / confirmer):
+    #   - cat/head/tail/less  — bypass the file_roots sandbox on reads.
+    #   - env/printenv        — would leak ANTHROPIC_API_KEY. Env is
+    #                           scrubbed before shell exec, but confirm
+    #                           anyway so the user sees the ask.
+    #   - find                — -exec/-delete turn find into a runner.
+    #   - git branch/diff     — accept flags that execute externals
+    #                           (--ext-diff, --output, hook-like config).
     shell_safe_prefixes: List[str] = field(
         default_factory=lambda: [
-            "ls", "pwd", "whoami", "id", "uname", "hostname", "date", "uptime",
-            "cat", "head", "tail", "less", "wc", "stat", "file",
-            "grep", "find", "which", "type", "env",
-            "ps", "top", "free", "df", "du",
+            "ls", "pwd", "whoami", "id", "uname", "uptime",
+            "wc", "stat", "file",
+            "grep", "which", "type",
+            "ps", "free", "df", "du",
             "systemctl status", "systemctl is-active", "systemctl list-units",
-            "journalctl", "dmesg",
-            "git status", "git log", "git diff", "git branch", "git show",
-            "docker ps", "docker images", "docker logs",
+            "journalctl",
+            "git status", "git log",
+            "docker ps", "docker images",
         ]
     )
     # Commands that are always refused, even with user confirmation —

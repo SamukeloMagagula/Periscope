@@ -66,6 +66,11 @@ def _write_note(args: Dict[str, Any], cfg: Config, confirm: Confirmer) -> str:
         with path.open("a", encoding="utf-8") as fh:
             fh.write(f"\n\n## {stamp}\n\n{content}\n")
         return f"appended to {path.name}"
+    if path.exists():
+        # Overwriting discards the current contents; the user has to
+        # opt in before we clobber a note they may have edited.
+        if not confirm(f"Overwrite note {path.name}? ({path.stat().st_size} bytes will be replaced)"):
+            return "REFUSED by user."
     path.write_text(content.rstrip() + "\n", encoding="utf-8")
     return f"wrote {path.name} ({len(content)} bytes)"
 
