@@ -36,7 +36,7 @@ Write-Host ""
 Write-Host "Installed. To use it:"
 Write-Host ""
 Write-Host "    . `"$activate`""
-Write-Host "    $env:ANTHROPIC_API_KEY = 'sk-ant-...'   # or edit config.toml for Ollama"
+Write-Host '    $env:ANTHROPIC_API_KEY = ''sk-ant-...''   # or edit config.toml for Ollama'
 Write-Host "    periscope chat"
 Write-Host ""
 Write-Host "To fire reminders at their scheduled time, run in another console:"
