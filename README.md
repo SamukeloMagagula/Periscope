@@ -77,9 +77,13 @@ echo "summarise my notes on the networking project" | periscope ask --stream
 
 `ask` runs a single turn and exits. Without `-y`, any tool call that
 would otherwise prompt is auto-declined — the model falls back to
-whatever it can do with the autorun-safe tools. Pass `-y` to approve
-everything (use sparingly) or `--stream` to see the reply as it
-generates.
+whatever it can do with the autorun-safe tools. `-y` is a narrow
+allowlist, not a blanket approve: only note overwrites (which are
+already sandboxed to `tools.notes_dir`) auto-approve. Shell confirms
+and file writes still decline — add their prefixes to
+`shell_safe_prefixes` or widen `file_roots` interactively via
+`periscope chat` if you need them from a script. `--stream` prints
+the reply as it generates.
 
 ### Streaming
 

@@ -293,18 +293,18 @@ def cmd_ask(args: argparse.Namespace) -> int:
     auto_yes = bool(args.yes)
 
     def confirm(prompt: str) -> bool:
-        # `-y` auto-approves lower-risk tool confirms (file writes
-        # inside the sandboxed roots, note overwrites, reminders).
-        # Shell commands never auto-approve: the autorun gate decides
-        # what runs without a prompt, and anything that reaches the
-        # shell confirmer is by definition outside that allowlist.
-        # A one-shot script that needs to run such a command should
-        # add its prefix to `tools.shell_safe_prefixes` instead.
+        # `-y` is an allowlist, not a denylist. Only note overwrites
+        # (targets inside `tools.notes_dir`, already sandboxed) auto-
+        # approve under it. A shell confirm, a filesystem write, or
+        # anything new a future tool adds must still be declined —
+        # otherwise `-y` would let a model-triggered write into
+        # `~/.bashrc`, `.git/hooks/pre-commit`, a systemd user unit or
+        # a PowerShell profile land unseen and give it persistence.
+        # If a script truly needs such a write, run `periscope chat`
+        # once, approve it interactively, and script the follow-ups.
         if not auto_yes:
             return False
-        if prompt.startswith("Run shell command?"):
-            return False
-        return True
+        return prompt.startswith("Overwrite note ")
 
     stream = _StreamPrinter("")
     on_tool_call, on_tool_result = _tool_call_printer()
