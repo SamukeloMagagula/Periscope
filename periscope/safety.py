@@ -192,15 +192,16 @@ _SECRET_CONTENT_PATTERNS: List[Tuple[str, re.Pattern]] = [
     (
         "api-key-assignment",
         re.compile(
-            # Lookbehind excludes identifier-adjacent characters so we
-            # don't start matching inside an unrelated longer word.
-            # Quantifiers are capped to keep the regex linear time —
-            # unbounded `*` on both sides of the keyword is a classic
-            # ReDoS shape.
-            r"(?i)(?<![A-Za-z0-9_\-])[A-Za-z0-9_\-]{0,64}"
-            r"(?:api[_-]?key|secret|token|password|passwd)"
+            # Anchor directly on the keyword so an identifier like
+            # `MY_ANTHROPIC_API_KEY=` still matches — the prefix doesn't
+            # carry the secret, only the value on the right-hand side does.
+            # Identifier-suffix is bounded to keep the regex linear-time
+            # (the only unbounded quantifier is the final value class,
+            # which has no backtracking exposure since it's followed
+            # only by an optional quote).
+            r"(?i)(?:api[_-]?key|secret|token|password|passwd)"
             r"[A-Za-z0-9_\-]{0,64}['\"]?\s*[:=]\s*['\"]?"
-            r"[A-Za-z0-9+/=._\-]{16,256}['\"]?"
+            r"[A-Za-z0-9+/=._\-]{16,}['\"]?"
         ),
     ),
 ]
