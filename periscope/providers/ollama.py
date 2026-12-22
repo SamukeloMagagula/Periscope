@@ -24,7 +24,7 @@ try:
 except ImportError:  # pragma: no cover
     raise
 
-from . import AssistantTurn, ProviderConfig, ToolCall, ToolSpec
+from . import AssistantTurn, ProviderConfig, TextChunkCallback, ToolCall, ToolSpec
 
 
 class OllamaProvider:
@@ -141,6 +141,22 @@ class OllamaProvider:
                 )
             )
         return AssistantTurn(text=text, tool_calls=tool_calls)
+
+    def send_stream(
+        self,
+        system: str,
+        messages: List[Dict[str, Any]],
+        tools: List[ToolSpec],
+        on_text: TextChunkCallback,
+    ) -> AssistantTurn:
+        # Ollama supports streaming, but its tool-use arrives in the
+        # final message object either way; for the shape the agent
+        # needs we just delegate to send and emit the final text as one
+        # chunk. Keeps the tool-call path identical.
+        turn = self.send(system, messages, tools)
+        if turn.text:
+            on_text(turn.text)
+        return turn
 
 
 def _result_to_text(content: Any) -> str:

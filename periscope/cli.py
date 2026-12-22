@@ -156,10 +156,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     return 0
 
 
-def cmd_chat(args: argparse.Namespace) -> int:
-    cfg = load_config()
-    _tighten_home()
-
+def _tool_call_printer():
     def on_tool_call(name: str, arg_dict: Dict[str, Any]) -> None:
         preview = ", ".join(f"{k}={v!r}" for k, v in arg_dict.items() if k != "content")
         if len(preview) > 120:
@@ -173,12 +170,47 @@ def cmd_chat(args: argparse.Namespace) -> int:
         for line in _visible(shown).splitlines():
             print(_dim(f"    {line}"))
 
+    return on_tool_call, on_tool_result
+
+
+class _StreamPrinter:
+    """Prints streamed text under a prefix, emitting the prefix on the
+    first chunk and a newline when the turn settles."""
+
+    def __init__(self, prefix: str) -> None:
+        self._prefix = prefix
+        self._started = False
+
+    def on_chunk(self, chunk: str) -> None:
+        if not chunk:
+            return
+        if not self._started:
+            sys.stdout.write(self._prefix)
+            self._started = True
+        sys.stdout.write(_visible(chunk))
+        sys.stdout.flush()
+
+    def flush_newline(self) -> None:
+        if self._started:
+            sys.stdout.write("\n")
+            sys.stdout.flush()
+            self._started = False
+
+
+def cmd_chat(args: argparse.Namespace) -> int:
+    cfg = load_config()
+    _tighten_home()
+
+    on_tool_call, on_tool_result = _tool_call_printer()
+    stream = _StreamPrinter(_green("periscope> "))
+
     try:
         agent = Agent(
             cfg=cfg,
             confirmer=terminal_confirm,
             on_tool_call=on_tool_call,
             on_tool_result=on_tool_result,
+            on_text_chunk=stream.on_chunk,
         )
     except RuntimeError as err:
         print(_yellow(f"error: {err}"))
@@ -222,14 +254,74 @@ def cmd_chat(args: argparse.Namespace) -> int:
                 print(_dim(line))
             continue
         try:
-            reply = agent.ask(text)
+            agent.ask(text)
         except KeyboardInterrupt:
             print(_yellow("\n(interrupted)"))
             continue
         except Exception as err:  # noqa: BLE001
             print(_yellow(f"error: {err}"))
             continue
-        print(_green("periscope> ") + reply)
+        finally:
+            stream.flush_newline()
+    return 0
+
+
+def cmd_ask(args: argparse.Namespace) -> int:
+    """One-shot: `periscope ask "prompt"` or `echo prompt | periscope ask`.
+
+    Runs a single user turn and exits with the model's reply on stdout.
+    Scriptable: no REPL, no colour by default when stdout isn't a TTY.
+
+    With no `--yes`, any tool call that would need the confirm prompt
+    (i.e. not in `shell_safe_prefixes`) is auto-declined — the model
+    gets a "REFUSED by user" result so it can still produce a reply.
+    """
+    cfg = load_config()
+    _tighten_home()
+
+    prompt_parts = args.prompt or []
+    prompt = " ".join(prompt_parts).strip()
+    if not prompt:
+        if sys.stdin.isatty():
+            print("usage: periscope ask \"<prompt>\"", file=sys.stderr)
+            return 2
+        prompt = sys.stdin.read().strip()
+    if not prompt:
+        print("error: empty prompt", file=sys.stderr)
+        return 2
+
+    auto_yes = bool(args.yes)
+
+    def confirm(_prompt: str) -> bool:
+        return auto_yes
+
+    stream = _StreamPrinter("")
+    on_tool_call, on_tool_result = _tool_call_printer()
+    if args.quiet:
+        on_tool_call = lambda name, arg_dict: None  # noqa: E731
+        on_tool_result = lambda name, result: None  # noqa: E731
+
+    try:
+        agent = Agent(
+            cfg=cfg,
+            confirmer=confirm,
+            on_tool_call=on_tool_call,
+            on_tool_result=on_tool_result,
+            on_text_chunk=stream.on_chunk if args.stream else None,
+        )
+    except RuntimeError as err:
+        print(f"error: {err}", file=sys.stderr)
+        return 2
+
+    try:
+        reply = agent.ask(prompt)
+    except Exception as err:  # noqa: BLE001
+        print(f"error: {err}", file=sys.stderr)
+        return 1
+    if args.stream:
+        stream.flush_newline()
+    else:
+        print(reply)
     return 0
 
 
@@ -248,6 +340,12 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("init", help="write a starter config").set_defaults(func=cmd_init)
     sub.add_parser("doctor", help="show config and environment").set_defaults(func=cmd_doctor)
     sub.add_parser("chat", help="interactive chat").set_defaults(func=cmd_chat)
+    ask = sub.add_parser("ask", help="one-shot: run a single prompt and exit")
+    ask.add_argument("prompt", nargs="*", help="prompt text (joined by spaces; falls back to stdin)")
+    ask.add_argument("-y", "--yes", action="store_true", help="auto-approve tool confirmations (use sparingly)")
+    ask.add_argument("-q", "--quiet", action="store_true", help="suppress tool-call trace")
+    ask.add_argument("--stream", action="store_true", help="print the reply as it streams in")
+    ask.set_defaults(func=cmd_ask)
     sub.add_parser("schedule-runner", help="fire reminders at their time (run as a daemon)").set_defaults(
         func=cmd_schedule_runner
     )

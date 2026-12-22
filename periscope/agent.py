@@ -18,7 +18,7 @@ from __future__ import annotations
 import re
 import secrets as _secrets
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, List
+from typing import Any, Callable, Dict, List, Optional
 
 from .config import Config, default_home
 from .providers import AssistantTurn, Provider, build_provider
@@ -55,6 +55,11 @@ class Agent:
     confirmer: Confirmer
     on_tool_call: Callable[[str, Dict[str, Any]], None] = lambda name, args: None
     on_tool_result: Callable[[str, str], None] = lambda name, result: None
+    # If set, each text chunk the provider emits is handed over here as
+    # it arrives, so the CLI can print replies live instead of waiting
+    # for the full turn. When None, the agent uses the non-streaming
+    # provider path.
+    on_text_chunk: Optional[Callable[[str], None]] = None
     provider: Provider = field(init=False)
     tools: List[Tool] = field(init=False)
     messages: List[Dict[str, Any]] = field(init=False, default_factory=list)
@@ -106,7 +111,12 @@ class Agent:
         tool_calls_this_turn = 0
 
         for _ in range(MAX_TOOL_ROUNDS):
-            turn: AssistantTurn = self.provider.send(system, self.messages, specs)
+            if self.on_text_chunk is not None:
+                turn: AssistantTurn = self.provider.send_stream(
+                    system, self.messages, specs, self.on_text_chunk
+                )
+            else:
+                turn = self.provider.send(system, self.messages, specs)
 
             # Record what the model said so the next turn sees it.
             assistant_blocks: List[Dict[str, Any]] = []

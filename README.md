@@ -65,6 +65,28 @@ pip install -e ".[windows-desktop]"
 
 Then set `enable_windows_desktop = true` in `config.toml`.
 
+### One-shot mode
+
+For scripting, cron jobs, or a quick question from a keybinding, use
+`ask` instead of `chat`:
+
+```sh
+periscope ask "what services on this box are failing right now?"
+echo "summarise my notes on the networking project" | periscope ask --stream
+```
+
+`ask` runs a single turn and exits. Without `-y`, any tool call that
+would otherwise prompt is auto-declined — the model falls back to
+whatever it can do with the autorun-safe tools. Pass `-y` to approve
+everything (use sparingly) or `--stream` to see the reply as it
+generates.
+
+### Streaming
+
+`periscope chat` prints the model's reply as it arrives — no more
+staring at a blank line waiting for a long turn to finish. Tool calls
+still appear as discrete lines; only the model's own text streams.
+
 ### Swapping to a local model
 
 ```toml

@@ -11,7 +11,7 @@ from __future__ import annotations
 import os
 from typing import Any, Dict, List
 
-from . import AssistantTurn, ProviderConfig, ToolCall, ToolSpec
+from . import AssistantTurn, ProviderConfig, TextChunkCallback, ToolCall, ToolSpec
 
 
 class ClaudeProvider:
@@ -73,4 +73,53 @@ class ClaudeProvider:
             text="".join(text_parts),
             tool_calls=tool_calls,
             stop_reason=getattr(resp, "stop_reason", "end_turn") or "end_turn",
+        )
+
+    def send_stream(
+        self,
+        system: str,
+        messages: List[Dict[str, Any]],
+        tools: List[ToolSpec],
+        on_text: TextChunkCallback,
+    ) -> AssistantTurn:
+        tool_payload = [
+            {
+                "name": t.name,
+                "description": t.description,
+                "input_schema": t.input_schema,
+            }
+            for t in tools
+        ]
+        text_parts: List[str] = []
+        tool_calls: List[ToolCall] = []
+        stop_reason = "end_turn"
+        with self._client.messages.stream(
+            model=self._cfg.model,
+            system=system,
+            messages=messages,
+            tools=tool_payload,
+            max_tokens=self._cfg.max_tokens,
+        ) as stream:
+            for event in stream.text_stream:
+                # `text_stream` yields only text deltas. Tool-use and
+                # stop reason come from the final message below.
+                if event:
+                    on_text(event)
+                    text_parts.append(event)
+            final = stream.get_final_message()
+        for block in final.content:
+            btype = getattr(block, "type", None)
+            if btype == "tool_use":
+                tool_calls.append(
+                    ToolCall(
+                        id=getattr(block, "id", ""),
+                        name=getattr(block, "name", ""),
+                        arguments=dict(getattr(block, "input", {}) or {}),
+                    )
+                )
+        stop_reason = getattr(final, "stop_reason", "end_turn") or "end_turn"
+        return AssistantTurn(
+            text="".join(text_parts),
+            tool_calls=tool_calls,
+            stop_reason=stop_reason,
         )
