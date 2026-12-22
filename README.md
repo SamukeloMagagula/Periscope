@@ -157,18 +157,6 @@ Under `~/periscope-notes/` by default:
 - `*.md` — one note per file. You can edit these by hand; the tool
   won't lose your changes.
 
-## Why not MCP?
-
-An earlier version of Periscope was an MCP server that let an
-external AI (Claude Desktop, Copilot) drive a Windows machine. That
-inverted the ownership — the AI was in the driving seat, Periscope
-was a dumb capability layer. This rewrite flips it: Periscope *is*
-the assistant, and the model it uses is an implementation detail you
-can swap.
-
-If you want the MCP-server behaviour back, the git history still has
-it.
-
 ## Running on a Linux server
 
 ```sh
